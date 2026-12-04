@@ -21,7 +21,7 @@ export async function createRfiController(req, res) {
 }
 
 export async function submitRfiController(req, res) {
-  const rfi = await submitRfi(req.params.id, req.user);
+  const rfi = await submitRfi(req.params.id, req.body, req.user);
 
   return res.status(200).json({
     success: true,
@@ -51,7 +51,7 @@ export async function inspectRfiController(req, res) {
 }
 
 export async function approveRfiController(req, res) {
-  const rfi = await approveRfi(req.params.id, req.user);
+  const rfi = await approveRfi(req.params.id, req.body, req.user);
 
   return res.status(200).json({
     success: true,
@@ -85,7 +85,7 @@ export async function partiallyApproveRfiController(req, res) {
 }
 
 export async function resubmitRfiController(req, res) {
-  const rfi = await resubmitRfi(req.params.id, req.user);
+  const rfi = await resubmitRfi(req.params.id, req.body, req.user);
 
   return res.status(201).json({
     success: true,

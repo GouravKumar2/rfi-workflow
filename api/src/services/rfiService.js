@@ -33,7 +33,9 @@ async function acquirePackageLock(tx, packageId) {
 }
 
 async function getLockedRfi(tx, rfiId) {
-  const initial = await tx.rfi.findUnique({ where: { id: rfiId } });
+  const initial = await tx.rfi.findUnique({
+    where: { id: rfiId },
+  });
 
   if (!initial) {
     throw createError("RFI not found.", 404);
@@ -41,13 +43,44 @@ async function getLockedRfi(tx, rfiId) {
 
   await acquirePackageLock(tx, initial.packageId);
 
-  const rfi = await tx.rfi.findUnique({ where: { id: rfiId } });
+  const rfi = await tx.rfi.findUnique({
+    where: { id: rfiId },
+  });
 
   if (!rfi) {
     throw createError("RFI not found.", 404);
   }
 
   return rfi;
+}
+
+async function updateRfiWithVersion(tx, rfi, expectedVersion, data) {
+  if (!Number.isInteger(expectedVersion) || expectedVersion < 0) {
+    throw createError("A valid expectedVersion is required.", 422);
+  }
+
+  const result = await tx.rfi.updateMany({
+    where: {
+      id: rfi.id,
+      version: expectedVersion,
+    },
+    data: {
+      ...data,
+      version: { increment: 1 },
+    },
+  });
+
+  if (result.count !== 1) {
+    throw createError(
+      "This RFI was modified by another request. Refresh and try again.",
+      409,
+    );
+  }
+
+  return tx.rfi.findUnique({
+    where: { id: rfi.id },
+    include: { package: true, layer: true },
+  });
 }
 
 function auditSnapshot(rfi) {
@@ -209,13 +242,29 @@ async function getRootRfi(tx, rfi) {
   return current;
 }
 
-async function createRejectedRevision(tx, original, root, interval, actorId, revisionNumber) {
-  const number = `${root.number}/R${revisionNumber}`;
-  const now = new Date();
+async function getNextRevisionNumber(tx, root) {
+  const existingRevisions = await tx.rfi.findMany({
+    where: { parentRfiId: root.id },
+    select: { revisionNumber: true },
+  });
 
+  return existingRevisions.reduce(
+    (maximum, item) => Math.max(maximum, item.revisionNumber),
+    0,
+  ) + 1;
+}
+
+async function createRejectedRevision(
+  tx,
+  original,
+  root,
+  interval,
+  actorId,
+  revisionNumber,
+) {
   const revision = await tx.rfi.create({
     data: {
-      number,
+      number: `${root.number}/R${revisionNumber}`,
       packageId: original.packageId,
       layerId: original.layerId,
       fromChainage: interval.from,
@@ -226,8 +275,9 @@ async function createRejectedRevision(tx, original, root, interval, actorId, rev
       engineerId: actorId,
       parentRfiId: root.id,
       revisionNumber,
-      rejectionReason: "Remaining work from a partial approval requires correction.",
-      rejectedAt: now,
+      rejectionReason:
+        "Remaining work from a partial approval requires correction.",
+      rejectedAt: new Date(),
     },
   });
 
@@ -310,12 +360,15 @@ export async function createRfi(input, actor) {
   });
 }
 
-export async function submitRfi(rfiId, actor) {
+export async function submitRfi(rfiId, input, actor) {
   return prisma.$transaction(async (tx) => {
     const rfi = await getLockedRfi(tx, rfiId);
 
     if (rfi.createdById !== actor.id) {
-      throw createError("You can only submit RFIs created by your account.", 403);
+      throw createError(
+        "You can only submit RFIs created by your account.",
+        403,
+      );
     }
 
     const nextStatus = transition(rfi.status, "submit", actor.role);
@@ -324,15 +377,15 @@ export async function submitRfi(rfiId, actor) {
     await validateNoOverlap(tx, rfi);
     await validateMinimumLength(tx, rfi);
 
-    const updated = await tx.rfi.update({
-      where: { id: rfi.id },
-      data: {
+    const updated = await updateRfiWithVersion(
+      tx,
+      rfi,
+      input.expectedVersion,
+      {
         status: nextStatus,
         submittedAt: new Date(),
-        version: { increment: 1 },
       },
-      include: { package: true, layer: true },
-    });
+    );
 
     await writeAudit(
       tx,
@@ -351,21 +404,27 @@ export async function scheduleRfi(rfiId, input, actor) {
   return prisma.$transaction(async (tx) => {
     const rfi = await getLockedRfi(tx, rfiId);
     const nextStatus = transition(rfi.status, "schedule", actor.role);
-    const now = new Date();
 
-    const updated = await tx.rfi.update({
-      where: { id: rfi.id },
-      data: {
+    const updated = await updateRfiWithVersion(
+      tx,
+      rfi,
+      input.expectedVersion,
+      {
         status: nextStatus,
         scheduledFor: input.scheduledFor,
-        scheduledAt: now,
+        scheduledAt: new Date(),
         engineerId: actor.id,
-        version: { increment: 1 },
       },
-      include: { package: true, layer: true },
-    });
+    );
 
-    await writeAudit(tx, actor.id, rfi, "SCHEDULE", auditSnapshot(rfi), auditSnapshot(updated));
+    await writeAudit(
+      tx,
+      actor.id,
+      rfi,
+      "SCHEDULE",
+      auditSnapshot(rfi),
+      auditSnapshot(updated),
+    );
 
     return updated;
   });
@@ -376,41 +435,55 @@ export async function inspectRfi(rfiId, input, actor) {
     const rfi = await getLockedRfi(tx, rfiId);
     const nextStatus = transition(rfi.status, "inspect", actor.role);
 
-    const updated = await tx.rfi.update({
-      where: { id: rfi.id },
-      data: {
+    const updated = await updateRfiWithVersion(
+      tx,
+      rfi,
+      input.expectedVersion,
+      {
         status: nextStatus,
         inspectedAt: new Date(),
         inspectionNotes: input.inspectionNotes ?? null,
         engineerId: actor.id,
-        version: { increment: 1 },
       },
-      include: { package: true, layer: true },
-    });
+    );
 
-    await writeAudit(tx, actor.id, rfi, "INSPECT", auditSnapshot(rfi), auditSnapshot(updated));
+    await writeAudit(
+      tx,
+      actor.id,
+      rfi,
+      "INSPECT",
+      auditSnapshot(rfi),
+      auditSnapshot(updated),
+    );
 
     return updated;
   });
 }
 
-export async function approveRfi(rfiId, actor) {
+export async function approveRfi(rfiId, input, actor) {
   return prisma.$transaction(async (tx) => {
     const rfi = await getLockedRfi(tx, rfiId);
     const nextStatus = transition(rfi.status, "approve", actor.role);
 
-    const updated = await tx.rfi.update({
-      where: { id: rfi.id },
-      data: {
+    const updated = await updateRfiWithVersion(
+      tx,
+      rfi,
+      input.expectedVersion,
+      {
         status: nextStatus,
         approvedAt: new Date(),
         engineerId: actor.id,
-        version: { increment: 1 },
       },
-      include: { package: true, layer: true },
-    });
+    );
 
-    await writeAudit(tx, actor.id, rfi, "APPROVE", auditSnapshot(rfi), auditSnapshot(updated));
+    await writeAudit(
+      tx,
+      actor.id,
+      rfi,
+      "APPROVE",
+      auditSnapshot(rfi),
+      auditSnapshot(updated),
+    );
 
     return updated;
   });
@@ -421,19 +494,26 @@ export async function rejectRfi(rfiId, input, actor) {
     const rfi = await getLockedRfi(tx, rfiId);
     const nextStatus = transition(rfi.status, "reject", actor.role);
 
-    const updated = await tx.rfi.update({
-      where: { id: rfi.id },
-      data: {
+    const updated = await updateRfiWithVersion(
+      tx,
+      rfi,
+      input.expectedVersion,
+      {
         status: nextStatus,
         rejectedAt: new Date(),
         rejectionReason: input.rejectionReason,
         engineerId: actor.id,
-        version: { increment: 1 },
       },
-      include: { package: true, layer: true },
-    });
+    );
 
-    await writeAudit(tx, actor.id, rfi, "REJECT", auditSnapshot(rfi), auditSnapshot(updated));
+    await writeAudit(
+      tx,
+      actor.id,
+      rfi,
+      "REJECT",
+      auditSnapshot(rfi),
+      auditSnapshot(updated),
+    );
 
     return updated;
   });
@@ -452,7 +532,10 @@ export async function partiallyApproveRfi(rfiId, input, actor) {
       approvedTo > rfi.toChainage ||
       approvedFrom >= approvedTo
     ) {
-      throw createError("Approved range must be within the original RFI range.", 422);
+      throw createError(
+        "Approved range must be within the original RFI range.",
+        422,
+      );
     }
 
     if (
@@ -466,30 +549,21 @@ export async function partiallyApproveRfi(rfiId, input, actor) {
     }
 
     const root = await getRootRfi(tx, rfi);
-    const existingRevisions = await tx.rfi.findMany({
-      where: { parentRfiId: root.id },
-      select: { revisionNumber: true },
-    });
-
-    let nextRevision = existingRevisions.reduce(
-      (maximum, item) => Math.max(maximum, item.revisionNumber),
-      0,
-    ) + 1;
-
+    let nextRevision = await getNextRevisionNumber(tx, root);
     const oldValue = auditSnapshot(rfi);
 
-    const updated = await tx.rfi.update({
-      where: { id: rfi.id },
-      data: {
+    const updated = await updateRfiWithVersion(
+      tx,
+      rfi,
+      input.expectedVersion,
+      {
         fromChainage: approvedFrom,
         toChainage: approvedTo,
         status: "APPROVED",
         approvedAt: new Date(),
         engineerId: actor.id,
-        version: { increment: 1 },
       },
-      include: { package: true, layer: true },
-    });
+    );
 
     const rejectedRevisions = [];
 
@@ -538,26 +612,54 @@ export async function partiallyApproveRfi(rfiId, input, actor) {
   });
 }
 
-export async function resubmitRfi(rfiId, actor) {
+export async function resubmitRfi(rfiId, input, actor) {
   return prisma.$transaction(async (tx) => {
     const rejectedRfi = await getLockedRfi(tx, rfiId);
 
     if (rejectedRfi.createdById !== actor.id) {
-      throw createError("You can only resubmit RFIs created by your account.", 403);
+      throw createError(
+        "You can only resubmit RFIs created by your account.",
+        403,
+      );
     }
 
     transition(rejectedRfi.status, "resubmit", actor.role);
 
     const root = await getRootRfi(tx, rejectedRfi);
-    const existingRevisions = await tx.rfi.findMany({
-      where: { parentRfiId: root.id },
-      select: { revisionNumber: true },
+
+    const newerMatchingRevision = await tx.rfi.findFirst({
+      where: {
+        parentRfiId: root.id,
+        revisionNumber: { gt: rejectedRfi.revisionNumber },
+        fromChainage: rejectedRfi.fromChainage,
+        toChainage: rejectedRfi.toChainage,
+      },
     });
 
-    const revisionNumber = existingRevisions.reduce(
-      (maximum, item) => Math.max(maximum, item.revisionNumber),
-      0,
-    ) + 1;
+    if (newerMatchingRevision) {
+      throw createError(
+        "This rejected revision has already been resubmitted.",
+        409,
+      );
+    }
+
+    const revisionNumber = await getNextRevisionNumber(tx, root);
+
+    const consumedSource = await updateRfiWithVersion(
+      tx,
+      rejectedRfi,
+      input.expectedVersion,
+      {},
+    );
+
+    await writeAudit(
+      tx,
+      actor.id,
+      rejectedRfi,
+      "RESUBMIT_SOURCE",
+      auditSnapshot(rejectedRfi),
+      auditSnapshot(consumedSource),
+    );
 
     const revision = {
       number: `${root.number}/R${revisionNumber}`,

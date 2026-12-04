@@ -5,6 +5,14 @@ const chainageSchema = z.number()
   .int("Chainage must be an integer number of metres")
   .min(0, "Chainage cannot be negative");
 
+const expectedVersionSchema = z.number()
+  .int("Expected version must be an integer")
+  .min(0, "Expected version cannot be negative");
+
+const versionedSchema = z.object({
+  expectedVersion: expectedVersionSchema,
+}).strict();
+
 export const createRfiSchema = z.object({
   packageId: z.uuid(),
   layerId: z.uuid(),
@@ -19,23 +27,23 @@ export const createRfiSchema = z.object({
   },
 );
 
-export const submitRfiSchema = z.object({}).strict();
+export const submitRfiSchema = versionedSchema;
 
-export const scheduleRfiSchema = z.object({
+export const scheduleRfiSchema = versionedSchema.extend({
   scheduledFor: z.coerce.date(),
 }).strict();
 
-export const inspectRfiSchema = z.object({
+export const inspectRfiSchema = versionedSchema.extend({
   inspectionNotes: z.string().trim().max(5000).optional(),
 }).strict();
 
-export const approveRfiSchema = z.object({}).strict();
+export const approveRfiSchema = versionedSchema;
 
-export const rejectRfiSchema = z.object({
+export const rejectRfiSchema = versionedSchema.extend({
   rejectionReason: z.string().trim().min(10).max(5000),
 }).strict();
 
-export const partiallyApproveRfiSchema = z.object({
+export const partiallyApproveRfiSchema = versionedSchema.extend({
   approvedFromChainage: chainageSchema,
   approvedToChainage: chainageSchema,
 }).strict().refine(
@@ -46,4 +54,4 @@ export const partiallyApproveRfiSchema = z.object({
   },
 );
 
-export const resubmitRfiSchema = z.object({}).strict();
+export const resubmitRfiSchema = versionedSchema;
