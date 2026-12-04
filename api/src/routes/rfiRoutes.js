@@ -10,6 +10,10 @@ import {
   partiallyApproveRfiController,
   resubmitRfiController,
 } from "../controllers/rfiController.js";
+import {
+  getPackageProgressController,
+  getPackageStripController,
+} from "../controllers/progressController.js";
 import { authenticate, authorize } from "../middleware/auth.js";
 import { validateBody } from "../middleware/validate.js";
 import {
@@ -26,6 +30,18 @@ import {
 const router = Router();
 
 router.use(authenticate);
+
+router.get(
+  "/packages/:packageId/progress",
+  authorize("PM"),
+  getPackageProgressController,
+);
+
+router.get(
+  "/packages/:packageId/strip",
+  authorize("PM"),
+  getPackageStripController,
+);
 
 router.post(
   "/",
