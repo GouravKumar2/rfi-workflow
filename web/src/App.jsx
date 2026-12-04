@@ -40,7 +40,15 @@ async function request(path, token, options = {}) {
   const payload = await response.json().catch(() => ({}));
 
   if (!response.ok) {
-    throw new Error(payload.message || `Request failed (${response.status})`);
+    if (response.status === 401 && token) {
+      window.dispatchEvent(new Event("rfi-session-expired"));
+    }
+
+    const validationDetails = Array.isArray(payload.errors)
+      ? payload.errors.map((item) => `${item.field ? `${item.field}: ` : ""}${item.message}`).join(" ")
+      : "";
+    const message = [payload.message, validationDetails].filter(Boolean).join(" ");
+    throw new Error(message || `Request failed (${response.status}).`);
   }
 
   return payload;
@@ -50,6 +58,22 @@ function formatChainage(value) {
   const km = Math.floor(value / 1000);
   const metres = value % 1000;
   return `${km}+${String(metres).padStart(3, "0")}`;
+}
+
+function parseChainage(value) {
+  const input = String(value ?? "").trim().replace(/\s+/g, "");
+  if (!input) return null;
+  if (/^\d+$/.test(input)) {
+    const metres = Number(input);
+    return Number.isSafeInteger(metres) ? metres : null;
+  }
+  const match = input.match(/^(\d+)\+(\d{1,3})$/);
+  if (!match) return null;
+  const kilometres = Number(match[1]);
+  const metres = Number(match[2]);
+  if (!Number.isSafeInteger(kilometres) || metres > 999) return null;
+  const result = kilometres * 1000 + metres;
+  return Number.isSafeInteger(result) ? result : null;
 }
 
 function formatDate(value) {
@@ -75,7 +99,7 @@ function Button({ children, variant = "primary", ...props }) {
   return <button className={`button button-${variant}`} {...props}>{children}</button>;
 }
 
-function Login({ onLogin }) {
+function Login({ onLogin, notice }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -102,6 +126,7 @@ function Login({ onLogin }) {
         <p className="eyebrow">PROJECT OPERATIONS</p>
         <h1>RFI Workspace</h1>
         <p className="muted">Sign in to manage requests for inspection and construction progress.</p>
+        {notice && <div className="alert alert-error">{notice}</div>}
         <form onSubmit={submit} className="stack">
           <Field label="Email address">
             <input type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required />
@@ -202,8 +227,15 @@ function RfiActions({ rfi, user, onAction, busy }) {
   const [scheduledFor, setScheduledFor] = useState("");
   const [notes, setNotes] = useState("");
   const [reason, setReason] = useState("");
-  const [approvedFrom, setApprovedFrom] = useState(String(rfi.fromChainage));
-  const [approvedTo, setApprovedTo] = useState(String(rfi.toChainage));
+  const [approvedFrom, setApprovedFrom] = useState(formatChainage(rfi.fromChainage));
+  const [approvedTo, setApprovedTo] = useState(formatChainage(rfi.toChainage));
+  const approvedFromMetres = parseChainage(approvedFrom);
+  const approvedToMetres = parseChainage(approvedTo);
+  const validPartialRange = approvedFromMetres !== null
+    && approvedToMetres !== null
+    && approvedFromMetres >= rfi.fromChainage
+    && approvedToMetres <= rfi.toChainage
+    && approvedFromMetres < approvedToMetres;
 
   const action = (name, payload = {}) => onAction(rfi, name, payload);
 
@@ -223,7 +255,7 @@ function RfiActions({ rfi, user, onAction, busy }) {
     return (
       <div className="action-area">
         {!expanded ? (
-          <Button variant="small" onClick={() => setExpanded(true)}>Review</Button>
+          <Button variant="small" disabled={busy} onClick={() => setExpanded(true)}>Review</Button>
         ) : (
           <div className="action-panel">
             {rfi.status === "SUBMITTED" && (
@@ -239,19 +271,19 @@ function RfiActions({ rfi, user, onAction, busy }) {
             {rfi.status === "INSPECTED" && (
               <>
                 <Field label="Approved from (metres)">
-                  <input type="number" value={approvedFrom} onChange={(e) => setApprovedFrom(e.target.value)} />
+                  <input type="text" inputMode="numeric" placeholder="e.g. 10+000 or 10000" value={approvedFrom} onChange={(e) => setApprovedFrom(e.target.value)} />
                 </Field>
                 <Field label="Approved to (metres)">
-                  <input type="number" value={approvedTo} onChange={(e) => setApprovedTo(e.target.value)} />
+                  <input type="text" inputMode="numeric" placeholder="e.g. 10+300 or 10300" value={approvedTo} onChange={(e) => setApprovedTo(e.target.value)} />
                 </Field>
               </>
             )}
             {rfi.status === "INSPECTED" && (
               <div className="action-buttons">
                 <Button variant="small" disabled={busy} onClick={() => action("approve")}>Approve all</Button>
-                <Button variant="small" disabled={busy} onClick={() => action("partial", {
-                  approvedFromChainage: Number(approvedFrom),
-                  approvedToChainage: Number(approvedTo),
+                <Button variant="small" disabled={busy || !validPartialRange} onClick={() => action("partial", {
+                  approvedFromChainage: approvedFromMetres,
+                  approvedToChainage: approvedToMetres,
                 })}>Partial approve</Button>
               </div>
             )}
@@ -269,7 +301,7 @@ function RfiActions({ rfi, user, onAction, busy }) {
             {rfi.status === "SCHEDULED" && (
               <Button variant="small" disabled={busy} onClick={() => action("inspect", { inspectionNotes: notes })}>Mark inspected</Button>
             )}
-            <Button variant="ghost small" onClick={() => setExpanded(false)}>Cancel</Button>
+            <Button variant="ghost small" disabled={busy} onClick={() => setExpanded(false)}>Cancel</Button>
           </div>
         )}
       </div>
@@ -293,7 +325,7 @@ function RfiRegister({ user, rfis, loading, error, refresh, onAction, busyId, pa
         eyebrow="FIELD OPERATIONS"
         title={user.role === "ENGINEER" ? "Inspection queue" : user.role === "CONTRACTOR" ? "My RFIs" : "RFI register"}
         description="Track requests, review current status, and take the next workflow action."
-        action={<Button variant="secondary" onClick={refresh}>Refresh</Button>}
+        action={<Button variant="secondary" disabled={loading} onClick={refresh}>{loading ? "Refreshing…" : "Refresh"}</Button>}
       />
       <section className="panel">
         <div className="panel-toolbar">
@@ -336,14 +368,26 @@ function CreateRfi({ packages, layers, onCreated }) {
 
   async function submit(event) {
     event.preventDefault();
+    const fromChainage = parseChainage(form.fromChainage);
+    const toChainage = parseChainage(form.toChainage);
+
+    if (fromChainage === null || toChainage === null) {
+      setError("Enter chainage as metres (11100) or chainage notation (11+100).");
+      return;
+    }
+    if (fromChainage < 0 || toChainage <= fromChainage) {
+      setError("To chainage must be greater than from chainage.");
+      return;
+    }
+
     setBusy(true);
     setError("");
 
     try {
       await onCreated({
         ...form,
-        fromChainage: Number(form.fromChainage),
-        toChainage: Number(form.toChainage),
+        fromChainage,
+        toChainage,
       });
       setForm((current) => ({ ...current, fromChainage: "", toChainage: "", description: "" }));
     } catch (err) {
@@ -372,10 +416,10 @@ function CreateRfi({ packages, layers, onCreated }) {
               </select>
             </Field>
             <Field label="From chainage (metres)">
-              <input type="number" min="0" step="1" value={form.fromChainage} onChange={(e) => update("fromChainage", e.target.value)} required />
+              <input type="text" inputMode="numeric" placeholder="e.g. 11+000 or 11000" value={form.fromChainage} onChange={(e) => update("fromChainage", e.target.value)} required />
             </Field>
             <Field label="To chainage (metres)">
-              <input type="number" min="1" step="1" value={form.toChainage} onChange={(e) => update("toChainage", e.target.value)} required />
+              <input type="text" inputMode="numeric" placeholder="e.g. 11+100 or 11100" value={form.toChainage} onChange={(e) => update("toChainage", e.target.value)} required />
             </Field>
           </div>
           <Field label="Work description">
@@ -511,7 +555,7 @@ function Plans({ packages, layers, token }) {
     try {
       const result = await request(`/rfis/packages/${packageId}/plans`, token, {
         method: "POST",
-        body: JSON.stringify({ layerId, month: `${month}-01`, plannedKm: Number(plannedKm) }),
+        body: JSON.stringify({ layerId, month, plannedKm: Number(plannedKm) }),
       });
       setMessage(result.message || "Monthly plan saved.");
       setPlannedKm("");
@@ -531,7 +575,7 @@ function Plans({ packages, layers, token }) {
     try {
       const result = await request(`/rfis/packages/${packageId}/plans/csv`, token, {
         method: "POST",
-        body: JSON.stringify({ csv }),
+        body: JSON.stringify({ csvText: csv }),
       });
       setMessage(result.message || "CSV plan uploaded.");
       setCsv("");
@@ -563,7 +607,7 @@ function Plans({ packages, layers, token }) {
               <input type="month" value={month} onChange={(e) => setMonth(e.target.value)} required />
             </Field>
             <Field label="Planned kilometres">
-              <input type="number" min="0" max="20" step="0.001" value={plannedKm} onChange={(e) => setPlannedKm(e.target.value)} required />
+              <input type="number" min="0.001" max="20" step="0.001" value={plannedKm} onChange={(e) => setPlannedKm(e.target.value)} required />
             </Field>
           </div>
           {error && <div className="alert alert-error">{error}</div>}
@@ -574,9 +618,9 @@ function Plans({ packages, layers, token }) {
       <section className="panel form-panel">
         <form className="stack" onSubmit={submitCsv}>
           <h2>CSV upload</h2>
-          <p className="muted">Paste CSV content using the backend's expected columns: package code, layer code, month, planned kilometres.</p>
+          <p className="muted">Paste CSV content using exactly these columns: month, layerCode, plannedKm.</p>
           <Field label="CSV content">
-            <textarea rows="7" value={csv} onChange={(e) => setCsv(e.target.value)} placeholder={"packageCode,layerCode,month,plannedKm\nPKG1,GSB,2026-12-01,1.5"} required />
+            <textarea rows="7" value={csv} onChange={(e) => setCsv(e.target.value)} placeholder={"month,layerCode,plannedKm\n2026-12,GSB,1.5"} required />
           </Field>
           <div className="form-footer"><span className="muted">Upload is validated by the API.</span><Button disabled={busy || !csv.trim()}>Upload CSV</Button></div>
         </form>
@@ -743,6 +787,21 @@ export default function App() {
   const token = session?.token;
   const user = session?.user;
 
+  useEffect(() => {
+    function handleSessionExpired() {
+      localStorage.removeItem("rfi-session");
+      setSession(null);
+      setPackages([]);
+      setLayers([]);
+      setRfis([]);
+      setPage("");
+      setError("Your session has expired. Please sign in again.");
+    }
+
+    window.addEventListener("rfi-session-expired", handleSessionExpired);
+    return () => window.removeEventListener("rfi-session-expired", handleSessionExpired);
+  }, []);
+
   const loadWorkspace = useCallback(async () => {
     if (!token || !user) return;
     setLoading(true);
@@ -834,7 +893,7 @@ export default function App() {
   }
 
   if (!session?.token || !session?.user) {
-    return <Login onLogin={login} />;
+    return <Login onLogin={login} notice={error} />;
   }
 
   let content;
@@ -870,7 +929,7 @@ export default function App() {
       <main className="main-area">
         <header className="topbar">
           <div><span className="online-dot" /> Project workspace <span className="topbar-divider">/</span> {ROLE_LABELS[user.role]}</div>
-          <button className="topbar-refresh" onClick={loadWorkspace}>↻ Refresh data</button>
+          <button className="topbar-refresh" disabled={loading} onClick={loadWorkspace}>{loading ? "Refreshing…" : "↻ Refresh data"}</button>
         </header>
         <div className="content-area">
           {error && page !== "rfis" && <div className="alert alert-error global-error">{error}</div>}
