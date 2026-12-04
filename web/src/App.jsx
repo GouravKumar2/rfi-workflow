@@ -475,11 +475,16 @@ function Dashboard({ packages, token }) {
     if (!packageId && packages[0]) setPackageId(packages[0].id);
   }, [packageId, packages]);
 
-  const progress = dashboard?.progress || dashboard?.layers || [];
-  const totals = progress.reduce((acc, item) => ({
-    planned: acc.planned + Number(item.plannedKm || 0),
-    actual: acc.actual + Number(item.kmDone || item.actualKm || 0),
+  const layers = dashboard?.layers || [];
+  const totals = layers.reduce((acc, item) => ({
+    planned: acc.planned + Number(item.totalPlannedKm || 0),
+    actual: acc.actual + Number(item.actualTodayKm || 0),
   }), { planned: 0, actual: 0 });
+  const stuckApprovals = dashboard?.stuck?.stuckApprovals || [];
+  const waitingInspections = dashboard?.stuck?.waitingInspections || [];
+  const stripLayers = strip?.layers || [];
+  const monthRows = [...new Set(layers.flatMap((item) => (item.series || []).map((point) => point.month)))].sort();
+  const latestMonth = new Date().toISOString().slice(0, 7);
 
   return (
     <>
@@ -491,40 +496,95 @@ function Dashboard({ packages, token }) {
             {packages.map((item) => <option key={item.id} value={item.id}>{item.code} — {item.name}</option>)}
           </select>
         </div>
-        {loading ? <div className="loading">Loading project metrics…</div> : error ? <div className="alert alert-error">{error}</div> : (
-          <>
+        {!packages.length ? <EmptyState title="No assigned packages" detail="Ask an administrator to assign a road package to this account." /> : loading ? <div className="loading">Loading project metrics…</div> : error ? <div className="alert alert-error">{error}</div> : dashboard && (
+          <div style={{ padding: 22 }}>
             <div className="stats-grid">
-              <StatCard label="Planned progress" value={`${totals.planned.toFixed(2)} km`} detail="Total planned quantity" />
-              <StatCard label="Approved progress" value={`${totals.actual.toFixed(2)} km`} detail="Merged approved intervals" />
-              <StatCard label="Variance" value={`${(totals.actual - totals.planned).toFixed(2)} km`} detail="Actual minus planned" />
-              <StatCard label="Layers tracked" value={progress.length} detail="Active construction layers" />
+              <StatCard label="Total planned" value={`${totals.planned.toFixed(2)} km`} detail="Sum of monthly layer plans" />
+              <StatCard label="Approved progress" value={`${totals.actual.toFixed(2)} km`} detail="Approved RFI quantities" />
+              <StatCard label="Plan variance" value={`${(totals.actual - totals.planned).toFixed(2)} km`} detail="Approved minus planned" />
+              <StatCard label="Layers tracked" value={layers.length} detail="Active construction layers" />
             </div>
-            <div className="section-title"><h2>Layer-wise progress</h2><span className="muted">Kilometres</span></div>
-            {progress.length ? progress.map((item) => {
-              const planned = Number(item.plannedKm || 0);
-              const actual = Number(item.kmDone || item.actualKm || 0);
-              const max = Math.max(planned, actual, 0.1);
+
+            <div className="section-title"><h2>Layer-wise progress</h2><span className="muted">Cumulative kilometres</span></div>
+            {layers.length ? layers.map((item) => {
+              const actual = Number(item.actualTodayKm || 0);
+              const planned = Number(item.totalPlannedKm || 0);
+              const max = Math.max(actual, planned, 0.1);
+              const latest = [...(item.series || [])].sort((a, b) => a.month.localeCompare(b.month)).at(-1);
+              const behind = item.daysBehind;
               return (
-                <div className="progress-row" key={item.layerId || item.layer?.id || item.layerName}>
-                  <div className="progress-label"><strong>{item.layerName || item.layer?.name || item.name}</strong><span>{actual.toFixed(2)} / {planned.toFixed(2)} km</span></div>
+                <div className="progress-row" key={item.layer.id}>
+                  <div className="progress-label">
+                    <strong>{item.layer.name} <span className="muted">({item.layer.code})</span></strong>
+                    <span>{actual.toFixed(2)} / {planned.toFixed(2)} km{behind !== null && behind !== undefined ? ` · ${Math.max(0, behind)} days behind` : ""}</span>
+                  </div>
                   <div className="progress-track"><div className="progress-fill" style={{ width: `${Math.min(100, actual / max * 100)}%` }} /></div>
+                  {latest && <small className="muted">Latest month {latest.month}: planned {Number(latest.plannedCumulativeKm).toFixed(2)} km · actual {Number(latest.actualCumulativeKm).toFixed(2)} km</small>}
                 </div>
               );
-            }) : <EmptyState title="No progress data" detail="Upload a monthly plan and approve RFIs to populate this dashboard." />}
-            <div className="section-title"><h2>Chainage strip</h2><span className="muted">Approved and pending RFI intervals</span></div>
+            }) : <EmptyState title="No active layers" detail="Configure active construction layers to see progress." />}
+
+            <div className="section-title"><h2>Monthly planned vs actual</h2><span className="muted">Cumulative kilometres by layer</span></div>
+            {monthRows.length ? (
+              <div className="table-wrap">
+                <table>
+                  <thead><tr><th>Layer</th><th>Month</th><th>Monthly plan</th><th>Monthly actual</th><th>Cumulative plan</th><th>Cumulative actual</th></tr></thead>
+                  <tbody>
+                    {layers.flatMap((item) => (item.series || []).map((point) => (
+                      <tr key={`${item.layer.id}-${point.month}`}>
+                        <td><strong>{item.layer.code}</strong><small>{item.layer.name}</small></td>
+                        <td>{point.month}</td>
+                        <td>{Number(point.plannedMonthlyKm).toFixed(3)} km</td>
+                        <td>{Number(point.actualMonthlyKm).toFixed(3)} km</td>
+                        <td>{Number(point.plannedCumulativeKm).toFixed(3)} km</td>
+                        <td>{Number(point.actualCumulativeKm).toFixed(3)} km</td>
+                      </tr>
+                    )))}
+                  </tbody>
+                </table>
+              </div>
+            ) : <EmptyState title="No monthly plan data" detail="Upload monthly planned quantities to compare planned and actual progress." />}
+
+            <div className="section-title"><h2>Chainage strip</h2><span className="muted">Segment widths are proportional to chainage length</span></div>
             <div className="strip-list">
-              {(strip?.layers || strip?.strip || []).map((layer) => (
-                <div className="strip-row" key={layer.layerId || layer.id || layer.name}>
-                  <strong>{layer.layerName || layer.name}</strong>
-                  <div className="strip-track">
-                    {(layer.intervals || layer.segments || []).map((interval, index) => (
-                      <span key={interval.rfiId || interval.id || index} className={`strip-segment ${String(interval.status || "").toLowerCase()}`} title={`${formatChainage(interval.fromChainage ?? interval.from)} – ${formatChainage(interval.toChainage ?? interval.to)} · ${interval.status || "Unknown"}`} />
+              {stripLayers.map((layer) => (
+                <div className="strip-row" key={layer.layerId}>
+                  <strong>{layer.layerName}</strong>
+                  <div className="strip-track" title={`${layer.layerName} chainage coverage`}>
+                    {(layer.segments || []).map((segment, index) => (
+                      <span
+                        key={`${segment.fromChainage}-${segment.toChainage}-${index}`}
+                        className={`strip-segment ${String(segment.status || "").toLowerCase()}`}
+                        style={{ flexGrow: Math.max(1, segment.lengthMetres || segment.toChainage - segment.fromChainage), flexBasis: 0 }}
+                        title={`${segment.fromLabel || formatChainage(segment.fromChainage)} – ${segment.toLabel || formatChainage(segment.toChainage)} · ${segment.status}${segment.rfis?.length ? ` · ${segment.rfis.map((rfi) => rfi.number).join(", ")}` : " · No RFI"}`}
+                      />
                     ))}
                   </div>
                 </div>
               ))}
             </div>
-          </>
+            <div className="muted" style={{ display: "flex", gap: 14, flexWrap: "wrap", marginTop: 12 }}>
+              <span>🟩 Approved</span><span>🟦 Submitted / scheduled / inspected</span><span>🟥 Rejected</span><span>⬜ Draft / no RFI</span>
+            </div>
+
+            <div className="section-title"><h2>Attention required</h2><span className="muted">Automatically identified workflow delays</span></div>
+            {stuckApprovals.length === 0 && waitingInspections.length === 0 ? (
+              <div className="alert alert-success">No stuck construction stretches or overdue inspections were identified.</div>
+            ) : (
+              <div className="stack">
+                {stuckApprovals.map((item) => (
+                  <div className="alert alert-error" key={`stuck-${item.rfiId}`}>
+                    <strong>{item.rfiNumber}</strong> · {item.layerName} approved {item.ageDays} days ago, but {item.nextLayerName} has not started on {formatChainage(item.fromChainage)}–{formatChainage(item.toChainage)}.
+                  </div>
+                ))}
+                {waitingInspections.map((item) => (
+                  <div className="alert alert-error" key={`waiting-${item.rfiId}`}>
+                    <strong>{item.rfiNumber}</strong> · {item.status} for {item.waitingHours} hours; inspection is waiting for attention ({formatChainage(item.fromChainage)}–{formatChainage(item.toChainage)}).
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         )}
       </section>
     </>
