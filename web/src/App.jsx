@@ -194,7 +194,7 @@ function EmptyState({ title, detail }) {
 
 function RfiTable({ rfis, user, onAction, busyId }) {
   if (!rfis.length) {
-    return <EmptyState title="No RFIs found" detail="RFIs matching this view will appear here." />;
+    return <EmptyState title="No RFIs found" detail="RFIs matching these filters will appear here." />;
   }
 
   return (
@@ -206,20 +206,99 @@ function RfiTable({ rfis, user, onAction, busyId }) {
           </tr>
         </thead>
         <tbody>
-          {rfis.map((rfi) => (
-            <tr key={rfi.id}>
-              <td><strong>{rfi.number}</strong><small>{rfi.createdBy?.name || "—"}</small></td>
-              <td>{rfi.package?.code || "—"}<small>{rfi.layer?.name || "—"}</small></td>
-              <td className="chainage">{formatChainage(rfi.fromChainage)} – {formatChainage(rfi.toChainage)}</td>
-              <td><Status value={rfi.status} /></td>
-              <td>{formatDate(rfi.updatedAt)}</td>
-              <td><RfiActions rfi={rfi} user={user} onAction={onAction} busy={busyId === rfi.id} /></td>
-            </tr>
-          ))}
+          {rfis.map((rfi) => <RfiTableRow key={rfi.id} rfi={rfi} user={user} onAction={onAction} busy={busyId === rfi.id} />)}
         </tbody>
       </table>
     </div>
   );
+}
+
+function RfiTableRow({ rfi, user, onAction, busy }) {
+  const [showDetails, setShowDetails] = useState(false);
+  const revisions = Array.isArray(rfi.revisions) ? rfi.revisions : [];
+
+  return (
+    <>
+      <tr>
+        <td>
+          <strong>{rfi.number}</strong>
+          <small>{rfi.createdBy?.name || "—"}</small>
+          <button className="text-button" type="button" onClick={() => setShowDetails((value) => !value)}>
+            {showDetails ? "Hide details" : "Details / history"}
+          </button>
+        </td>
+        <td>{rfi.package?.code || "—"}<small>{rfi.layer?.name || "—"}</small></td>
+        <td className="chainage">{formatChainage(rfi.fromChainage)} – {formatChainage(rfi.toChainage)}</td>
+        <td><Status value={rfi.status} /></td>
+        <td>{formatDate(rfi.updatedAt)}</td>
+        <td><RfiActions rfi={rfi} user={user} onAction={onAction} busy={busy} /></td>
+      </tr>
+      {showDetails && (
+        <tr className="detail-row">
+          <td colSpan="6">
+            <div className="rfi-detail-grid">
+              <div><span>Description</span><p>{rfi.description || "—"}</p></div>
+              <div><span>Assigned engineer</span><p>{rfi.engineer?.name || "Not assigned"}</p></div>
+              <div><span>Created</span><p>{formatDate(rfi.createdAt)}</p></div>
+              <div><span>Updated</span><p>{formatDate(rfi.updatedAt)}</p></div>
+              {rfi.rejectionReason && <div><span>Rejection reason</span><p>{rfi.rejectionReason}</p></div>}
+              {rfi.inspectionNotes && <div><span>Inspection notes</span><p>{rfi.inspectionNotes}</p></div>}
+              <div className="revision-history">
+                <span>Child revisions ({revisions.length})</span>
+                {revisions.length ? (
+                  <ul>
+                    {revisions.map((revision) => (
+                      <li key={revision.id}>
+                        <strong>{revision.number}</strong>
+                        {" · "}<Status value={revision.status} />
+                        {" · "}{formatChainage(revision.fromChainage)} – {formatChainage(revision.toChainage)}
+                      </li>
+                    ))}
+                  </ul>
+                ) : <p>No revisions linked to this RFI.</p>}
+              </div>
+            </div>
+          </td>
+        </tr>
+      )}
+    </>
+  );
+}
+
+function csvCell(value) {
+  const text = String(value ?? "");
+  return `"${text.replaceAll('"', '""')}"`;
+}
+
+function downloadRfiCsv(rfis) {
+  const columns = [
+    "RFI number", "Package", "Layer", "From chainage (m)", "To chainage (m)",
+    "Status", "Created by", "Assigned engineer", "Description", "Rejection reason",
+    "Created at", "Updated at",
+  ];
+  const rows = rfis.map((rfi) => [
+    rfi.number,
+    rfi.package?.code,
+    rfi.layer?.name,
+    rfi.fromChainage,
+    rfi.toChainage,
+    rfi.status,
+    rfi.createdBy?.name,
+    rfi.engineer?.name,
+    rfi.description,
+    rfi.rejectionReason,
+    rfi.createdAt,
+    rfi.updatedAt,
+  ]);
+  const csv = [columns, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n");
+  const url = URL.createObjectURL(new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" }));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `rfi-register-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
 }
 
 function RfiActions({ rfi, user, onAction, busy }) {
@@ -311,13 +390,28 @@ function RfiActions({ rfi, user, onAction, busy }) {
   return <span className="muted">—</span>;
 }
 
-function RfiRegister({ user, rfis, loading, error, refresh, onAction, busyId, packages }) {
+function RfiRegister({ user, rfis, loading, error, refresh, onAction, busyId, packages, layers }) {
   const [packageId, setPackageId] = useState("");
+  const [layerId, setLayerId] = useState("");
+  const [status, setStatus] = useState("");
+  const [search, setSearch] = useState("");
 
-  const filtered = useMemo(
-    () => rfis.filter((rfi) => !packageId || rfi.packageId === packageId),
-    [rfis, packageId],
-  );
+  const filtered = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    return rfis.filter((rfi) => {
+      if (packageId && rfi.packageId !== packageId) return false;
+      if (layerId && rfi.layerId !== layerId) return false;
+      if (status && rfi.status !== status) return false;
+      if (term) {
+        const searchable = [
+          rfi.number, rfi.package?.code, rfi.layer?.name, rfi.description,
+          rfi.createdBy?.name, rfi.engineer?.name,
+        ].join(" ").toLowerCase();
+        if (!searchable.includes(term)) return false;
+      }
+      return true;
+    });
+  }, [rfis, packageId, layerId, status, search]);
 
   return (
     <>
@@ -328,12 +422,24 @@ function RfiRegister({ user, rfis, loading, error, refresh, onAction, busyId, pa
         action={<Button variant="secondary" disabled={loading} onClick={refresh}>{loading ? "Refreshing…" : "Refresh"}</Button>}
       />
       <section className="panel">
-        <div className="panel-toolbar">
-          <div><strong>Requests for inspection</strong><small>{filtered.length} records</small></div>
-          <select value={packageId} onChange={(e) => setPackageId(e.target.value)}>
-            <option value="">All packages</option>
-            {packages.map((item) => <option key={item.id} value={item.id}>{item.code} — {item.name}</option>)}
-          </select>
+        <div className="panel-toolbar register-toolbar">
+          <div><strong>Requests for inspection</strong><small>{filtered.length} of {rfis.length} records</small></div>
+          <div className="register-filters">
+            <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search RFI, description, person…" aria-label="Search RFIs" />
+            <select value={packageId} onChange={(e) => setPackageId(e.target.value)} aria-label="Filter by package">
+              <option value="">All packages</option>
+              {packages.map((item) => <option key={item.id} value={item.id}>{item.code} — {item.name}</option>)}
+            </select>
+            <select value={layerId} onChange={(e) => setLayerId(e.target.value)} aria-label="Filter by layer">
+              <option value="">All layers</option>
+              {layers.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+            <select value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Filter by status">
+              <option value="">All statuses</option>
+              {Object.keys(STATUS_COLORS).map((item) => <option key={item} value={item}>{item.replaceAll("_", " ")}</option>)}
+            </select>
+            <Button variant="secondary" disabled={!filtered.length} onClick={() => downloadRfiCsv(filtered)}>Export CSV</Button>
+          </div>
         </div>
         {loading ? <div className="loading">Loading RFIs…</div> : error ? <div className="alert alert-error">{error}</div> : (
           <RfiTable rfis={filtered} user={user} onAction={onAction} busyId={busyId} />
@@ -979,6 +1085,7 @@ export default function App() {
         onAction={handleAction}
         busyId={busyId}
         packages={packages}
+        layers={layers}
       />
     );
   }
