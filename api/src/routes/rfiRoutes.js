@@ -1,4 +1,3 @@
-
 import { Router } from "express";
 import {
   createRfiController,
@@ -14,6 +13,11 @@ import {
   getPackageProgressController,
   getPackageStripController,
 } from "../controllers/progressController.js";
+import {
+  upsertPlanEntryController,
+  uploadPlanCsvController,
+  getPackageDashboardController,
+} from "../controllers/planController.js";
 import { authenticate, authorize } from "../middleware/auth.js";
 import { validateBody } from "../middleware/validate.js";
 import {
@@ -26,6 +30,10 @@ import {
   partiallyApproveRfiSchema,
   resubmitRfiSchema,
 } from "../validators/rfi.js";
+import {
+  createPlanEntrySchema,
+  uploadPlanCsvSchema,
+} from "../validators/plans.js";
 
 const router = Router();
 
@@ -41,6 +49,26 @@ router.get(
   "/packages/:packageId/strip",
   authorize("PM"),
   getPackageStripController,
+);
+
+router.get(
+  "/packages/:packageId/dashboard",
+  authorize("PM"),
+  getPackageDashboardController,
+);
+
+router.post(
+  "/packages/:packageId/plans",
+  authorize("PM"),
+  validateBody(createPlanEntrySchema),
+  upsertPlanEntryController,
+);
+
+router.post(
+  "/packages/:packageId/plans/csv",
+  authorize("PM"),
+  validateBody(uploadPlanCsvSchema),
+  uploadPlanCsvController,
 );
 
 router.post(
