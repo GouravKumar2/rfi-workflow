@@ -1,0 +1,22 @@
+services:
+  db-test:
+    image: postgres:18-alpine
+    profiles:
+      - testing
+    environment:
+      POSTGRES_USER: rfi_test
+      POSTGRES_PASSWORD: rfi_test_password
+      POSTGRES_DB: rfi_workflow_test
+    volumes:
+      - rfi_test_data:/var/lib/postgresql
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U rfi_test -d rfi_workflow_test
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+volumes:
+  rfi_test_data:
