@@ -1,5 +1,6 @@
 import { Router } from "express";
 import {
+  listRfisController,
   createRfiController,
   submitRfiController,
   scheduleRfiController,
@@ -38,6 +39,8 @@ import {
 const router = Router();
 
 router.use(authenticate);
+
+router.get("/", listRfisController);
 
 router.get(
   "/packages/:packageId/progress",

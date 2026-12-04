@@ -1,4 +1,3 @@
-
 import {
   createRfi,
   submitRfi,
@@ -9,6 +8,19 @@ import {
   partiallyApproveRfi,
   resubmitRfi,
 } from "../services/rfiService.js";
+import { listRfis } from "../services/rfiQueryService.js";
+
+export async function listRfisController(req, res) {
+  const rfis = await listRfis(req.user, {
+    packageId: req.query.packageId,
+    status: req.query.status,
+  });
+
+  return res.status(200).json({
+    success: true,
+    rfis,
+  });
+}
 
 export async function createRfiController(req, res) {
   const rfi = await createRfi(req.body, req.user);
