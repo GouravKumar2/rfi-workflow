@@ -1,3 +1,4 @@
+
 import { prisma } from "../lib/prisma.js";
 import { transition } from "../domain/stateMachine.js";
 import {
@@ -6,6 +7,7 @@ import {
   formatMissingCoverage,
   findOverlappingRfis,
 } from "../domain/layerRules.js";
+import { isValidRfiLength } from "../variants/minLength.js";
 
 function createError(message, statusCode) {
   const error = new Error(message);
@@ -217,6 +219,40 @@ async function validateNoOverlap(tx, rfi) {
   }
 }
 
+async function validateMinimumLength(tx, rfi) {
+  const approvedRfis = await tx.rfi.findMany({
+    where: {
+      packageId: rfi.packageId,
+      layerId: rfi.layerId,
+      status: "APPROVED",
+    },
+    select: {
+      fromChainage: true,
+      toChainage: true,
+    },
+  });
+
+  const approvedIntervals = approvedRfis.map((item) => ({
+    from: item.fromChainage,
+    to: item.toChainage,
+  }));
+
+  const valid = isValidRfiLength(
+    {
+      from: rfi.fromChainage,
+      to: rfi.toChainage,
+    },
+    approvedIntervals,
+  );
+
+  if (!valid) {
+    throw createError(
+      "RFI length must be at least 100 metres unless it exactly fills a gap shorter than 100 metres between approved stretches.",
+      422,
+    );
+  }
+}
+
 export async function submitRfi(rfiId, actor) {
   return prisma.$transaction(async (tx) => {
     const initial = await tx.rfi.findUnique({
@@ -248,6 +284,7 @@ export async function submitRfi(rfiId, actor) {
 
     await validateLayerDependency(tx, rfi);
     await validateNoOverlap(tx, rfi);
+    await validateMinimumLength(tx, rfi);
 
     const updated = await tx.rfi.update({
       where: { id: rfi.id },
