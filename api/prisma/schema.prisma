@@ -1,0 +1,169 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserRole {
+  ADMIN
+  CONTRACTOR
+  ENGINEER
+  PM
+}
+
+enum RfiStatus {
+  DRAFT
+  SUBMITTED
+  SCHEDULED
+  INSPECTED
+  APPROVED
+  REJECTED
+  PARTLY_APPROVED
+}
+
+model User {
+  id           String   @id @default(uuid())
+  name         String
+  email        String   @unique
+  passwordHash String
+  role         UserRole
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  packageAssignments UserPackage[]
+  createdRfis        Rfi[]              @relation("RfiCreator")
+  assignedRfis       Rfi[]              @relation("RfiEngineer")
+  auditLogs          AuditLog[]         @relation("AuditActor")
+  uploadedPlans      MonthlyPlanEntry[] @relation("PlanUploader")
+}
+
+model RoadPackage {
+  id            String   @id @default(uuid())
+  code          String   @unique
+  name          String
+  startChainage Int      @default(0)
+  endChainage   Int      @default(20000)
+  active        Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  assignments UserPackage[]
+  rfis        Rfi[]
+  planEntries MonthlyPlanEntry[]
+
+  @@index([active])
+}
+
+model Layer {
+  id        String   @id @default(uuid())
+  code      String   @unique
+  name      String   @unique
+  order     Int      @unique
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  rfis        Rfi[]
+  planEntries MonthlyPlanEntry[]
+
+  @@index([active, order])
+}
+
+model UserPackage {
+  id        String   @id @default(uuid())
+  userId    String
+  packageId String
+  createdAt DateTime @default(now())
+
+  user    User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  package RoadPackage @relation(fields: [packageId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, packageId])
+  @@index([packageId])
+}
+
+model Rfi {
+  id        String @id @default(uuid())
+  number    String @unique
+  packageId String
+  layerId   String
+
+  fromChainage Int
+  toChainage   Int
+
+  description String    @db.Text
+  status      RfiStatus @default(DRAFT)
+
+  createdById String
+  engineerId  String?
+
+  parentRfiId    String?
+  revisionNumber Int     @default(0)
+
+  scheduledFor DateTime?
+  submittedAt  DateTime?
+  scheduledAt  DateTime?
+  inspectedAt  DateTime?
+  approvedAt   DateTime?
+  rejectedAt   DateTime?
+
+  inspectionNotes String? @db.Text
+  rejectionReason String? @db.Text
+
+  version Int @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  package   RoadPackage @relation(fields: [packageId], references: [id])
+  layer     Layer       @relation(fields: [layerId], references: [id])
+  createdBy User        @relation("RfiCreator", fields: [createdById], references: [id])
+  engineer  User?       @relation("RfiEngineer", fields: [engineerId], references: [id])
+
+  parentRfi Rfi?  @relation("RfiRevisions", fields: [parentRfiId], references: [id], onDelete: SetNull)
+  revisions Rfi[] @relation("RfiRevisions")
+
+  @@index([packageId, layerId, fromChainage, toChainage])
+  @@index([packageId, status])
+  @@index([engineerId, status])
+  @@index([parentRfiId])
+  @@index([createdAt])
+  @@index([status, submittedAt])
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  actorId    String?
+  entityType String
+  entityId   String
+  action     String
+  oldValue   Json?
+  newValue   Json?
+  createdAt  DateTime @default(now())
+
+  actor User? @relation("AuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId, createdAt])
+  @@index([actorId, createdAt])
+}
+
+model MonthlyPlanEntry {
+  id           String   @id @default(uuid())
+  packageId    String
+  layerId      String
+  month        DateTime @db.Date
+  plannedKm    Decimal  @db.Decimal(10, 3)
+  uploadedById String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  package    RoadPackage @relation(fields: [packageId], references: [id])
+  layer      Layer       @relation(fields: [layerId], references: [id])
+  uploadedBy User        @relation("PlanUploader", fields: [uploadedById], references: [id])
+
+  @@unique([packageId, layerId, month])
+  @@index([packageId, month])
+  @@index([layerId, month])
+}

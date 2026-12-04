@@ -1,0 +1,75 @@
+services:
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-rfi}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rfi_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-rfi_workflow}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U ${POSTGRES_USER:-rfi} -d ${POSTGRES_DB:-rfi_workflow}
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  api:
+    build:
+      context: .
+      dockerfile: api/Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: development
+      PORT: 4000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-rfi}:${POSTGRES_PASSWORD:-rfi_dev_password}@db:5432/${POSTGRES_DB:-rfi_workflow}?schema=public
+      JWT_SECRET: ${JWT_SECRET:-local_development_secret_change_before_deployment}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-8h}
+    ports:
+      - "4000:4000"
+    volumes:
+      - ./api:/app/api
+      - api_node_modules:/app/node_modules
+    depends_on:
+      db:
+        condition: service_healthy
+    command: >
+      sh -c "npm run db:generate --workspace @rfi/api &&
+      npm run db:deploy --workspace @rfi/api &&
+      npm run db:seed --workspace @rfi/api &&
+      npm run dev --workspace @rfi/api"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:4000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  web:
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "5173:5173"
+    volumes:
+      - ./web:/app/web
+      - web_node_modules:/app/node_modules
+    depends_on:
+      api:
+        condition: service_healthy
+    command: npm run dev --workspace @rfi/web
+
+volumes:
+  postgres_data:
+  api_node_modules:
+  web_node_modules:
