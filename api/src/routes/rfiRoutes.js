@@ -1,13 +1,26 @@
+
 import { Router } from "express";
 import {
   createRfiController,
-  submitRfiController
+  submitRfiController,
+  scheduleRfiController,
+  inspectRfiController,
+  approveRfiController,
+  rejectRfiController,
+  partiallyApproveRfiController,
+  resubmitRfiController,
 } from "../controllers/rfiController.js";
 import { authenticate, authorize } from "../middleware/auth.js";
 import { validateBody } from "../middleware/validate.js";
 import {
   createRfiSchema,
-  submitRfiSchema
+  submitRfiSchema,
+  scheduleRfiSchema,
+  inspectRfiSchema,
+  approveRfiSchema,
+  rejectRfiSchema,
+  partiallyApproveRfiSchema,
+  resubmitRfiSchema,
 } from "../validators/rfi.js";
 
 const router = Router();
@@ -18,14 +31,56 @@ router.post(
   "/",
   authorize("CONTRACTOR"),
   validateBody(createRfiSchema),
-  createRfiController
+  createRfiController,
 );
 
 router.post(
   "/:id/submit",
   authorize("CONTRACTOR"),
   validateBody(submitRfiSchema),
-  submitRfiController
+  submitRfiController,
+);
+
+router.post(
+  "/:id/schedule",
+  authorize("ENGINEER"),
+  validateBody(scheduleRfiSchema),
+  scheduleRfiController,
+);
+
+router.post(
+  "/:id/inspect",
+  authorize("ENGINEER"),
+  validateBody(inspectRfiSchema),
+  inspectRfiController,
+);
+
+router.post(
+  "/:id/approve",
+  authorize("ENGINEER"),
+  validateBody(approveRfiSchema),
+  approveRfiController,
+);
+
+router.post(
+  "/:id/reject",
+  authorize("ENGINEER"),
+  validateBody(rejectRfiSchema),
+  rejectRfiController,
+);
+
+router.post(
+  "/:id/partially-approve",
+  authorize("ENGINEER"),
+  validateBody(partiallyApproveRfiSchema),
+  partiallyApproveRfiController,
+);
+
+router.post(
+  "/:id/resubmit",
+  authorize("CONTRACTOR"),
+  validateBody(resubmitRfiSchema),
+  resubmitRfiController,
 );
 
 export default router;
