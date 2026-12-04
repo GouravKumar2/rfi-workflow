@@ -2,6 +2,7 @@ import express from "express";
 import cors from "cors";
 import { prisma } from "./lib/prisma.js";
 import authRoutes from "./routes/authRoutes.js";
+import rfiRoutes from "./routes/rfiRoutes.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 
 const app = express();
@@ -26,6 +27,7 @@ app.get("/api/health", async (req, res) => {
 });
 
 app.use("/api/auth", authRoutes);
+app.use("/api/rfis", rfiRoutes);
 
 app.use((req, res) => {
   res.status(404).json({
